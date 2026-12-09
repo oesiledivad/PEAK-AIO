@@ -5,6 +5,7 @@ using UnityEngine;
 public static class ConfigManager
 {
     public static ManualLogSource Logger;
+    public static ConfigFile File;
 
     // Cheats
     public static ConfigEntry<bool> InfiniteStamina;
@@ -42,6 +43,7 @@ public static class ConfigManager
     public static void Init(ConfigFile config, ManualLogSource logger)
     {
         Logger = logger;
+        File = config;
 
         // Cheats
         InfiniteStamina = config.Bind("Cheats", "InfiniteStamina", false, "Enable infinite stamina");
@@ -70,9 +72,11 @@ public static class ConfigManager
         RopeClimbAmount = config.Bind("Character", "RopeClimbAmount", 1.0f);
 
         // Inventory 
-        RechargeAmountSlot1 = config.Bind("Inventory", "RechargeAmountSlot1", 100f, new ConfigDescription("Recharge amount for slot 1", new AcceptableValueRange<float>(0f, 999f)));
-        RechargeAmountSlot2 = config.Bind("Inventory", "RechargeAmountSlot2", 100f, new ConfigDescription("Recharge amount for slot 2", new AcceptableValueRange<float>(0f, 999f)));
-        RechargeAmountSlot3 = config.Bind("Inventory", "RechargeAmountSlot3", 100f, new ConfigDescription("Recharge amount for slot 3", new AcceptableValueRange<float>(0f, 999f)));
+        RechargeAmountSlot1 = config.Bind("Inventory", "RechargeAmountSlot1", 100f, new ConfigDescription("Refill percentage for slot 1", new AcceptableValueRange<float>(0f, 100f)));
+        RechargeAmountSlot2 = config.Bind("Inventory", "RechargeAmountSlot2", 100f, new ConfigDescription("Refill percentage for slot 2", new AcceptableValueRange<float>(0f, 100f)));
+        RechargeAmountSlot3 = config.Bind("Inventory", "RechargeAmountSlot3", 100f, new ConfigDescription("Refill percentage for slot 3", new AcceptableValueRange<float>(0f, 100f)));
+
+        Hotkeys.Bind(config);
 
         Logger.LogInfo("[PEAK AIO][ConfigManager] Config Loaded.");
     }

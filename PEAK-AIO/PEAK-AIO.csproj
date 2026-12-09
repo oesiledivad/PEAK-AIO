@@ -33,6 +33,7 @@
     <Reference Include="PhotonRealtime"><HintPath>$(ReferencesDir)\PhotonRealtime.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="PhotonUnityNetworking"><HintPath>$(ReferencesDir)\PhotonUnityNetworking.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="System.Numerics.Vectors"><HintPath>$(ReferencesDir)\System.Numerics.Vectors.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Unity.InputSystem"><HintPath>$(ReferencesDir)\Unity.InputSystem.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine"><HintPath>$(ReferencesDir)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.AnimationModule"><HintPath>$(ReferencesDir)\UnityEngine.AnimationModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(ReferencesDir)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>

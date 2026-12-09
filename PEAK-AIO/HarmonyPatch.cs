@@ -20,7 +20,7 @@ public class PointPingPatch
                 {
                     Vector3 safePoint = point + Vector3.up;
                     if (Utilities.WarpCharacter(Character.localCharacter, safePoint))
-                        ConfigManager.Logger.LogInfo("[Patch] Teleported to ping!");
+                        Status.Success("Teleported to your ping.");
                 }
             }
         }

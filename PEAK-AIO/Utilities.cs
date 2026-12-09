@@ -3,505 +3,430 @@ using DearImGuiInjection.BepInEx;
 using Photon.Pun;
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Net.NetworkInformation;
 using System.Reflection;
-using System.Text;
 using System.Threading.Tasks;
 using UnityEngine;
 using Zorro.Core.Serizalization;
 
+// Game actions triggered from the menu or hotkeys. Every action runs on the Unity main thread
+// and reports its outcome through Status so the menu can show it.
 public static class Utilities
 {
     private static ManualLogSource Logger => ConfigManager.Logger;
 
     private static MethodInfo warpPlayerMethod;
+    private static Vector3? positionBeforeLastWarp;
 
-    // WarpPlayerRPC is rejected unless the sender is the MasterClient. The local
-    // character owns its own physics, so it can be warped locally (position syncs
-    // through Photon); other characters can only be warped by the host.
+    public static bool HasPreviousPosition => positionBeforeLastWarp.HasValue;
+
+    private static void OnMainThread(string what, Action action)
+    {
+        UnityMainThreadDispatcher.Enqueue(() =>
+        {
+            try { action(); }
+            catch (Exception ex)
+            {
+                Status.Error($"{what} failed: {ex.Message}");
+                Logger.LogError(ex);
+            }
+        });
+    }
+
+    private static Character RequireLocal(string what)
+    {
+        var local = Character.localCharacter;
+        if (local == null)
+            Status.Warning($"{what}: join a run first.");
+        return local;
+    }
+
+    // WarpPlayerRPC is rejected unless the sender is the MasterClient. The local character
+    // owns its own physics, so it can be warped locally (position syncs through Photon);
+    // other characters can only be warped by the host.
     public static bool WarpCharacter(Character target, Vector3 position)
     {
         if (target == null)
             return false;
 
+        Vector3 before = target.Center;
+
         if (PhotonNetwork.IsMasterClient)
         {
             target.photonView.RPC("WarpPlayerRPC", RpcTarget.All, new object[] { position, true });
-            return true;
         }
-
-        if (target.IsLocal)
+        else if (target.IsLocal)
         {
             if (warpPlayerMethod == null)
                 warpPlayerMethod = typeof(Character).GetMethod("WarpPlayer", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
             if (warpPlayerMethod == null)
             {
-                Logger.LogError("[Warp] Character.WarpPlayer not found.");
+                Status.Error("Teleport unavailable: Character.WarpPlayer not found in this game version.");
                 return false;
             }
 
             warpPlayerMethod.Invoke(target, new object[] { position, true });
-            return true;
+        }
+        else
+        {
+            Status.Warning($"Only the host can move other players ({target.characterName}).");
+            return false;
         }
 
-        Logger.LogWarning($"[Warp] Only the host can warp other players ({target.characterName}).");
-        return false;
+        if (target.IsLocal)
+            positionBeforeLastWarp = before;
+        return true;
     }
 
-    public static void GetPlayer()
+    // ---------- Self ----------
+
+    public static void TeleportToCoords(float x, float y, float z)
     {
-        if (Globals.playerObj == null)
-            Globals.playerObj = Player.localPlayer;
+        OnMainThread("Teleport", () =>
+        {
+            var local = RequireLocal("Teleport");
+            if (local == null) return;
+            if (local.data.dead)
+            {
+                Status.Warning("Teleport: you are dead. Revive first.");
+                return;
+            }
+
+            if (WarpCharacter(local, new Vector3(x, y, z)))
+                Status.Success($"Teleported to {x:F0}, {y:F0}, {z:F0}.");
+        });
     }
+
+    public static void ReturnToPreviousPosition()
+    {
+        OnMainThread("Go back", () =>
+        {
+            var local = RequireLocal("Go back");
+            if (local == null) return;
+            if (!positionBeforeLastWarp.HasValue)
+            {
+                Status.Warning("Go back: no teleport to undo yet.");
+                return;
+            }
+
+            if (WarpCharacter(local, positionBeforeLastWarp.Value))
+                Status.Success("Returned to your previous position.");
+        });
+    }
+
+    public static void ReviveSelf()
+    {
+        OnMainThread("Revive", () =>
+        {
+            var local = RequireLocal("Revive");
+            if (local == null) return;
+            if (!local.data.dead)
+            {
+                Status.Info("Revive: you are already alive.");
+                return;
+            }
+            Revive(local);
+            Status.Success("Revived you.");
+        });
+    }
+
+    // ---------- Inventory ----------
 
     public static void UpdateItems()
     {
-        UnityMainThreadDispatcher.Enqueue(() =>
+        Globals.itemsState = Globals.LoadState.Loading;
+        OnMainThread("Loading items", () =>
         {
-            Globals.items.Clear();
-            Globals.itemNames.Clear();
-            for (int i = 0; i < 3; i++) Globals.selectedItems[i] = -1;
+            var items = new List<Item>();
+            var names = new List<string>();
 
-            UnityEngine.Object[] allItems = Resources.FindObjectsOfTypeAll(typeof(Item));
-
-            foreach (var obj in allItems)
+            foreach (var obj in Resources.FindObjectsOfTypeAll(typeof(Item)))
             {
                 var item = obj as Item;
                 if (item != null && item.gameObject.scene.handle == 0 && string.IsNullOrEmpty(item.gameObject.scene.name))
                 {
-                    Globals.items.Add(item);
-                    Globals.itemNames.Add(item.GetName());
+                    items.Add(item);
+                    names.Add(item.GetName());
                 }
             }
+
+            Globals.items = items;
+            Globals.itemNames = names;
+            for (int i = 0; i < Globals.selectedItems.Length; i++) Globals.selectedItems[i] = -1;
+            Globals.itemsState = Globals.LoadState.Loaded;
+            Logger.LogInfo($"[Inventory] {items.Count} items available.");
         });
     }
 
     public static void AssignInventoryItem(int slot, int itemIndex)
     {
-        GetPlayer();
-
-        if (Globals.playerObj == null)
+        OnMainThread("Give item", () =>
         {
-            Logger.LogError("[PEAK AIO] Player is null during inventory operation");
-            return;
-        }
-
-        if (Globals.playerObj != null &&
-            Globals.playerObj.itemSlots != null &&
-            Globals.playerObj.itemSlots.Length > slot &&
-            itemIndex >= 0 && itemIndex < Globals.items.Count)
-        {
-            UnityMainThreadDispatcher.Enqueue(() =>
+            var player = Player.localPlayer;
+            if (player == null || player.itemSlots == null || slot >= player.itemSlots.Length)
             {
-                var slotData = Globals.playerObj.itemSlots[slot];
-                var instanceData = new ItemInstanceData(Guid.NewGuid());
-                ItemInstanceDataHandler.AddInstanceData(instanceData);
-                slotData.SetItem(Globals.items[itemIndex], instanceData);
+                Status.Warning("Give item: join a run first.");
+                return;
+            }
+            if (itemIndex < 0 || itemIndex >= Globals.items.Count)
+            {
+                Status.Warning("Give item: pick an item first.");
+                return;
+            }
 
-                byte[] syncData = IBinarySerializable.ToManagedArray<InventorySyncData>(
-                    new InventorySyncData(
-                        Globals.playerObj.itemSlots,
-                        Globals.playerObj.backpackSlot,
-                        Globals.playerObj.tempFullSlot
-                    )
-                );
+            var instanceData = new ItemInstanceData(Guid.NewGuid());
+            ItemInstanceDataHandler.AddInstanceData(instanceData);
+            player.itemSlots[slot].SetItem(Globals.items[itemIndex], instanceData);
 
-                Globals.playerObj.photonView.RPC("SyncInventoryRPC", RpcTarget.Others, new object[] { syncData, true });
-            });
-            Logger.LogInfo($"[Inventory] Assigned {Globals.itemNames[itemIndex]} to slot {slot}");
-        }
+            byte[] syncData = IBinarySerializable.ToManagedArray<InventorySyncData>(
+                new InventorySyncData(player.itemSlots, player.backpackSlot, player.tempFullSlot));
+            player.photonView.RPC("SyncInventoryRPC", RpcTarget.Others, new object[] { syncData, true });
+
+            Status.Success($"Slot {slot + 1}: {Globals.itemNames[itemIndex]}.");
+        });
     }
 
-    public static void RechargeInventorySlot(int slot, float rechargeValue)
+    // percent: 0-100. Each data key has its own unit: ItemUses/PetterItemUses are counts,
+    // Fuel is 0-100 and UseRemainingPercentage is 0-1.
+    public static void RechargeInventorySlot(int slot, float percent)
     {
-        GetPlayer();
-
-        if (Globals.playerObj == null)
+        OnMainThread("Refill", () =>
         {
-            Logger.LogError("[PEAK AIO] Player is null during inventory operation");
-            return;
-        }
-
-        if (Globals.playerObj != null &&
-            Globals.playerObj.itemSlots != null &&
-            Globals.playerObj.itemSlots.Length > slot)
-        {
-            UnityMainThreadDispatcher.Enqueue(() =>
+            var player = Player.localPlayer;
+            if (player == null || player.itemSlots == null || slot >= player.itemSlots.Length)
             {
-                var itemSlot = Globals.playerObj.itemSlots[slot];
-                if (itemSlot?.data?.data != null)
+                Status.Warning("Refill: join a run first.");
+                return;
+            }
+
+            var itemSlot = player.itemSlots[slot];
+            if (itemSlot?.prefab == null || itemSlot.data?.data == null)
+            {
+                Status.Warning($"Refill: slot {slot + 1} is empty.");
+                return;
+            }
+
+            float fraction = Mathf.Clamp01(percent / 100f);
+            bool changed = false;
+
+            foreach (var kvp in itemSlot.data.data)
+            {
+                switch (kvp.Key)
                 {
-                    foreach (var kvp in itemSlot.data.data)
-                    {
-                        if (kvp.Key == DataEntryKey.PetterItemUses)
-                        {
-                            if (kvp.Value is IntItemData intData)
-                            {
-                                intData.Value = (int)rechargeValue;
-                            }
-                        }
-                        else if (kvp.Key == DataEntryKey.Fuel)
-                        {
-                            if (kvp.Value is FloatItemData floatData)
-                            {
-                                floatData.Value = rechargeValue;
-                            }
-                        }
-                        else if (kvp.Key == DataEntryKey.UseRemainingPercentage)
-                        {
-                            if (kvp.Value is FloatItemData floatData)
-                            {
-                                floatData.Value = rechargeValue;
-                            }
-                        }
-                        else if (kvp.Key == DataEntryKey.ItemUses)
-                        {
-                            if (kvp.Value is OptionableIntItemData intData)
-                            {
-                                intData.Value = (int)rechargeValue;
-                            }
-                        }
-                    }
+                    case DataEntryKey.ItemUses when kvp.Value is OptionableIntItemData uses && itemSlot.prefab.totalUses > 0:
+                        uses.Value = Mathf.RoundToInt(itemSlot.prefab.totalUses * fraction);
+                        changed = true;
+                        break;
+                    case DataEntryKey.PetterItemUses when kvp.Value is IntItemData ammo:
+                        var shooter = itemSlot.prefab.GetComponent<RopeShooter>();
+                        int max = shooter != null ? shooter.startAmmo : 1;
+                        ammo.Value = Mathf.RoundToInt(max * fraction);
+                        changed = true;
+                        break;
+                    case DataEntryKey.Fuel when kvp.Value is FloatItemData fuel:
+                        fuel.Value = 100f * fraction;
+                        changed = true;
+                        break;
+                    case DataEntryKey.UseRemainingPercentage when kvp.Value is FloatItemData remaining:
+                        remaining.Value = fraction;
+                        changed = true;
+                        break;
                 }
-            });
-            Logger.LogInfo($"[Inventory] Recharged slot {slot} to {rechargeValue}");
-        }
+            }
+
+            if (changed)
+                Status.Success($"Slot {slot + 1} ({itemSlot.prefab.GetName()}) refilled to {percent:F0}%.");
+            else
+                Status.Warning($"Refill: {itemSlot.prefab.GetName()} has no uses or fuel to refill.");
+        });
     }
 
-    public static void RefreshPlayerList()
-    {
-        UnityMainThreadDispatcher.Enqueue(() =>
-        {
-            try
-            {
-                Globals.allPlayers.Clear();
-                Globals.playerNames.Clear();
-                Globals.selectedPlayer = -1;
+    // ---------- Lobby ----------
 
-                foreach (var character in Character.AllCharacters)
-                {
-                    Globals.allPlayers.Add(character);
-                    Globals.playerNames.Add(character.characterName);
-                }
-                Logger.LogInfo($"[PlayerList] Found {Globals.allPlayers.Count} players.");
-            }
-            catch (Exception ex)
-            {
-                ConfigManager.Logger.LogError(ex);
-            }
+    private static void Revive(Character c)
+    {
+        Vector3 at = c.Ghost != null ? c.Ghost.transform.position : c.Head;
+        c.photonView.RPC("RPCA_ReviveAtPosition", RpcTarget.All, new object[] { at + new Vector3(0f, 4f, 0f), false, -1 });
+    }
+
+    public static void RevivePlayer(Character target)
+    {
+        OnMainThread("Revive", () =>
+        {
+            if (target == null) { Status.Warning("Revive: pick a player first."); return; }
+            if (!target.data.dead) { Status.Info($"{target.characterName} is already alive."); return; }
+            Revive(target);
+            Status.Success($"Revived {target.characterName}.");
         });
     }
 
     public static void ReviveAllPlayers()
     {
-        UnityMainThreadDispatcher.Enqueue(() =>
+        OnMainThread("Revive all", () =>
         {
-            foreach (var character in Character.AllCharacters)
+            int count = 0;
+            foreach (var c in Character.AllCharacters)
             {
-                Vector3 revivePos = character.Ghost != null ? character.Ghost.transform.position : character.Head;
-                character.photonView.RPC("RPCA_ReviveAtPosition", RpcTarget.All, new object[] {
-                revivePos + new Vector3(0f, 4f, 0f), false, -1
-            });
+                if (c == null || !c.data.dead) continue;
+                Revive(c);
+                count++;
             }
-            Logger.LogInfo("[Lobby] Revive All triggered.");
+            Status.Success(count == 0 ? "Nobody is dead." : $"Revived {count} player(s).");
         });
     }
 
-    public static void KillAllPlayers()
+    public static void KillPlayer(Character target)
     {
-        UnityMainThreadDispatcher.Enqueue(() =>
+        OnMainThread("Kill", () =>
         {
-            foreach (var character in Character.AllCharacters)
-            {
-                if (Globals.excludeSelfFromAllActions && character.IsLocal)
-                    continue;
-
-                character.photonView.RPC("RPCA_Die", RpcTarget.All);
-            }
-
-            Logger.LogInfo($"[Lobby] Kill All triggered. ExcludeSelf: {Globals.excludeSelfFromAllActions}");
+            if (target == null) { Status.Warning("Kill: pick a player first."); return; }
+            if (!target.IsLocal && !PhotonNetwork.IsMasterClient) { Status.Warning("Only the host can kill other players."); return; }
+            target.photonView.RPC("RPCA_Die", RpcTarget.All);
+            Status.Success($"Killed {target.characterName}.");
         });
     }
 
-    public static void WarpAllPlayersToMe()
+    public static void KillAllPlayers(bool excludeSelf)
     {
-        UnityMainThreadDispatcher.Enqueue(() =>
+        OnMainThread("Kill all", () =>
         {
-            Vector3 myPos = Character.localCharacter.Head + new Vector3(0f, 4f, 0f);
-            foreach (var character in Character.AllCharacters)
+            if (!PhotonNetwork.IsMasterClient) { Status.Warning("Only the host can kill other players."); return; }
+            int count = 0;
+            foreach (var c in Character.AllCharacters)
             {
-                WarpCharacter(character, myPos);
+                if (c == null || c.data.dead || (excludeSelf && c.IsLocal)) continue;
+                c.photonView.RPC("RPCA_Die", RpcTarget.All);
+                count++;
             }
-            Logger.LogInfo("[Lobby] Warp All To Me triggered.");
+            Status.Success($"Killed {count} player(s){(excludeSelf ? ", you were spared" : "")}.");
         });
     }
 
-
-    public static void ReviveSelectedPlayer()
+    public static void WarpToPlayer(Character target)
     {
-        if (Globals.selectedPlayer < 0 || Globals.selectedPlayer >= Globals.allPlayers.Count)
-            return;
-
-        UnityMainThreadDispatcher.Enqueue(() =>
+        OnMainThread("Warp", () =>
         {
+            var local = RequireLocal("Warp");
+            if (local == null) return;
+            if (target == null) { Status.Warning("Warp: pick a player first."); return; }
+            if (WarpCharacter(local, target.Head + new Vector3(0f, 4f, 0f)))
+                Status.Success($"Warped to {target.characterName}.");
+        });
+    }
+
+    public static void BringPlayer(Character target)
+    {
+        OnMainThread("Bring", () =>
+        {
+            var local = RequireLocal("Bring");
+            if (local == null) return;
+            if (target == null) { Status.Warning("Bring: pick a player first."); return; }
+            if (WarpCharacter(target, local.Head + new Vector3(0f, 4f, 0f)))
+                Status.Success($"Brought {target.characterName} to you.");
+        });
+    }
+
+    public static void BringAllPlayers()
+    {
+        OnMainThread("Bring all", () =>
+        {
+            var local = RequireLocal("Bring all");
+            if (local == null) return;
+            if (!PhotonNetwork.IsMasterClient) { Status.Warning("Only the host can move other players."); return; }
+
+            Vector3 at = local.Head + new Vector3(0f, 4f, 0f);
+            int count = 0;
+            foreach (var c in Character.AllCharacters)
+            {
+                if (c == null || c.IsLocal) continue;
+                if (WarpCharacter(c, at)) count++;
+            }
+            Status.Success($"Brought {count} player(s) to you.");
+        });
+    }
+
+    public static void SpawnScoutmasterFor(Character target)
+    {
+        OnMainThread("Scoutmaster", async () =>
+        {
+            if (!PhotonNetwork.IsMasterClient) { Status.Warning("Only the host can spawn the Scoutmaster."); return; }
+            if (target == null) { Status.Warning("Scoutmaster: pick a player first."); return; }
+
+            Vector3 origin = target.transform.position + new Vector3(UnityEngine.Random.Range(-10f, 10f), 25f, UnityEngine.Random.Range(-10f, 10f));
+            if (!Physics.Raycast(origin, Vector3.down, out RaycastHit hit, 100f, ~0))
+            {
+                Status.Warning("Scoutmaster: no ground near that player.");
+                return;
+            }
+
+            GameObject scoutObj = PhotonNetwork.InstantiateRoomObject("Character_Scoutmaster", hit.point + Vector3.up, Quaternion.identity, 0, null);
+            var character = scoutObj.GetComponent<Character>();
+            if (character != null)
+                character.data.spawnPoint = character.transform;
+
+            await Task.Delay(100);
+
             try
             {
-                var target = Globals.allPlayers[Globals.selectedPlayer];
-                Vector3 revivePos = target.Ghost != null ? target.Ghost.transform.position : target.Head;
-                target.photonView.RPC("RPCA_ReviveAtPosition", RpcTarget.All, new object[] {
-                revivePos + new Vector3(0f, 4f, 0f), false, -1
-            });
-                Logger.LogInfo($"[Lobby] Revive requested for player index {Globals.selectedPlayer}");
-            }
-            catch (Exception ex)
-            {
-                ConfigManager.Logger.LogError(ex);
-            }
-        });
-    }
-
-    public static void KillSelectedPlayer()
-    {
-        if (Globals.selectedPlayer < 0 || Globals.selectedPlayer >= Globals.allPlayers.Count)
-            return;
-
-        UnityMainThreadDispatcher.Enqueue(() =>
-        {
-            try
-            {
-                var target = Globals.allPlayers[Globals.selectedPlayer];
-                target.photonView.RPC("RPCA_Die", RpcTarget.All);
-                Logger.LogInfo($"[Lobby] Kill requested for player index {Globals.selectedPlayer}");
-            }
-            catch (Exception ex)
-            {
-                ConfigManager.Logger.LogError(ex);
-            }
-        });
-    }
-
-    public static void WarpToSelectedPlayer()
-    {
-        if (Globals.selectedPlayer < 0 || Globals.selectedPlayer >= Globals.allPlayers.Count)
-            return;
-
-        UnityMainThreadDispatcher.Enqueue(() =>
-        {
-            try
-            {
-                var target = Globals.allPlayers[Globals.selectedPlayer];
-                Vector3 targetPos = target.Head + new Vector3(0f, 4f, 0f);
-                WarpCharacter(Character.localCharacter, targetPos);
-                Logger.LogInfo($"[Lobby] Warp to requested for player index {Globals.selectedPlayer}");
-            }
-            catch (Exception ex)
-            {
-                ConfigManager.Logger.LogError(ex);
-            }
-        });
-    }
-
-    public static void WarpSelectedPlayerToMe()
-    {
-        if (Globals.selectedPlayer < 0 || Globals.selectedPlayer >= Globals.allPlayers.Count)
-            return;
-
-        UnityMainThreadDispatcher.Enqueue(() =>
-        {
-            try
-            {
-                var target = Globals.allPlayers[Globals.selectedPlayer];
-                Vector3 myHead = Character.localCharacter.Head + new Vector3(0f, 4f, 0f);
-                WarpCharacter(target, myHead);
-                Logger.LogInfo($"[Lobby] Warp to me requested for player index {Globals.selectedPlayer}");
-            }
-            catch (Exception ex)
-            {
-                ConfigManager.Logger.LogError(ex);
-            }
-        });
-    }
-
-    public static void TeleportToCoords(float x, float y, float z)
-    {
-        UnityMainThreadDispatcher.Enqueue(() =>
-        {
-            try
-            {
-                Character localCharacter = Character.localCharacter;
-                if (localCharacter == null || localCharacter.data.dead)
+                var scoutmaster = scoutObj.GetComponent<Scoutmaster>();
+                var setTarget = typeof(Scoutmaster).GetMethod("SetCurrentTarget", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (scoutmaster != null && setTarget != null)
                 {
-                    Logger.LogWarning("[Teleport] Local character is null or dead. Aborting teleport.");
-                    return;
+                    setTarget.Invoke(scoutmaster, new object[] { target, 15f });
+                    Status.Success($"Scoutmaster is after {target.characterName}.");
                 }
-
-                Vector3 target = new Vector3(x, y, z);
-                WarpCharacter(localCharacter, target);
-
-                ConfigManager.Logger.LogInfo($"[Teleport] Teleported to {target}");
+                else
+                {
+                    Status.Warning("Scoutmaster spawned, but its target could not be set.");
+                }
             }
             catch (Exception ex)
             {
-                ConfigManager.Logger.LogError("[Teleport] Exception: " + ex);
+                Status.Error("Scoutmaster target failed: " + ex.Message);
             }
         });
     }
 
-    public static bool hasInitializedLuggageList = false;
+    // ---------- World ----------
 
-    public static void EnsureLuggageListInitialized()
+    public static void OpenLuggage(Luggage luggage)
     {
-        if (!hasInitializedLuggageList)
+        OnMainThread("Open luggage", () =>
         {
-            hasInitializedLuggageList = true;
-            RefreshLuggageList();
-        }
-    }
-
-
-    public static void RefreshLuggageList()
-    {
-        Globals.luggageLabels.Clear();
-        Globals.luggageObject.Clear();
-        Globals.selectedLuggageIndex = -1;
-
-        var allLuggage = new List<(Luggage lug, float distance)>();
-
-        foreach (var lug in Luggage.ALL_LUGGAGE)
-        {
-            if (lug == null) continue;
-
-            float distance = Vector3.Distance(Character.localCharacter.Head, lug.Center());
-            if (distance <= 300)
-            {
-                allLuggage.Add((lug, distance));
-            }
-        }
-
-        // Sort by distance (closest first)
-        allLuggage.Sort((a, b) => a.distance.CompareTo(b.distance));
-
-        foreach (var (lug, distance) in allLuggage)
-        {
-            string name = lug.displayName ?? "Unnamed";
-            Globals.luggageLabels.Add($"{name} [{distance:F1}m]");
-            Globals.luggageObject.Add(lug);
-        }
-
-        Logger.LogInfo($"[Luggage] Refreshed. Found {Globals.luggageLabels.Count} nearby.");
+            if (luggage == null) { Status.Warning("Open: pick a luggage first."); return; }
+            var view = luggage.GetComponent<PhotonView>();
+            if (view == null) { Status.Error("Open: this luggage has no network view."); return; }
+            view.RPC("OpenLuggageRPC", RpcTarget.All, new object[] { true });
+            Status.Success($"Opened {luggage.displayName}.");
+        });
     }
 
     public static void OpenAllNearbyLuggage()
     {
-        UnityMainThreadDispatcher.Enqueue(() =>
+        OnMainThread("Open all luggage", () =>
         {
             int opened = 0;
-
-            for (int i = 0; i < Globals.luggageObject.Count; i++)
+            foreach (var info in WorldState.NearbyLuggage)
             {
-                var luggage = Globals.luggageObject[i];
-                if (luggage == null) continue;
-
-                var view = luggage.GetComponent<PhotonView>();
-                if (view != null)
-                {
-                    view.RPC("OpenLuggageRPC", RpcTarget.All, new object[] { true });
-                    opened++;
-                }
+                if (info.Luggage == null) continue;
+                var view = info.Luggage.GetComponent<PhotonView>();
+                if (view == null) continue;
+                view.RPC("OpenLuggageRPC", RpcTarget.All, new object[] { true });
+                opened++;
             }
-
-            Logger.LogInfo($"[Luggage] Requested open for {opened} nearby containers.");
+            Status.Success(opened == 0 ? "No luggage within range." : $"Opened {opened} luggage.");
         });
     }
 
-    public static void OpenLuggage(int index)
+    public static void WarpToLuggage(Luggage luggage)
     {
-        if (index < 0 || index >= Globals.luggageObject.Count)
-            return;
-
-        var luggage = Globals.luggageObject[index];
-        if (luggage == null)
-            return;
-
-        UnityMainThreadDispatcher.Enqueue(() =>
+        OnMainThread("Warp to luggage", () =>
         {
-            try
-            {
-                PhotonView view = luggage.GetComponent<PhotonView>();
-                if (view != null)
-                {
-                    view.RPC("OpenLuggageRPC", RpcTarget.All, new object[] { true });
-                    Logger.LogInfo($"[Luggage] Sent OpenLuggageRPC for: {luggage.displayName}");
-                }
-            }
-            catch (Exception ex)
-            {
-                Logger.LogError($"[Luggage] Open failed: {ex}");
-            }
-        });
-    }
-
-    public static void SpawnScoutmasterForPlayer(int playerIndex)
-    {
-        UnityMainThreadDispatcher.Enqueue(async () =>
-        {
-            if (!PhotonNetwork.IsMasterClient)
-            {
-                Logger.LogWarning("[Scoutmaster] Only the MasterClient can spawn the Scoutmaster.");
-                return;
-            }
-
-            if (playerIndex < 0 || playerIndex >= Character.AllCharacters.Count)
-            {
-                Logger.LogWarning("[Scoutmaster] Invalid player index.");
-                return;
-            }
-
-            Character targetCharacter = Character.AllCharacters[playerIndex];
-            Vector3 targetPos = targetCharacter.transform.position;
-            Vector3 spawnOrigin = targetPos + new Vector3(UnityEngine.Random.Range(-10f, 10f), 25f, UnityEngine.Random.Range(-10f, 10f));
-            Vector3 down = Vector3.down;
-
-            if (Physics.Raycast(spawnOrigin, down, out RaycastHit hit, 100f, ~0))
-            {
-                Vector3 spawnPoint = hit.point + Vector3.up * 1f;
-                Quaternion rotation = Quaternion.identity;
-
-                GameObject scoutObj = PhotonNetwork.InstantiateRoomObject("Character_Scoutmaster", spawnPoint, rotation, 0, null);
-                var character = scoutObj.GetComponent<Character>();
-                if (character != null)
-                    character.data.spawnPoint = character.transform;
-
-                await Task.Delay(100);
-
-                var scoutmaster = scoutObj.GetComponent<Scoutmaster>();
-                if (scoutmaster != null)
-                {
-                    try
-                    {
-                        var method = typeof(Scoutmaster).GetMethod("SetCurrentTarget", BindingFlags.Instance | BindingFlags.NonPublic);
-                        if (method != null)
-                        {
-                            method.Invoke(scoutmaster, new object[] { targetCharacter, 15f });
-                            Logger.LogInfo($"[Scoutmaster] Target set to {targetCharacter.characterName}");
-                        }
-                        else
-                        {
-                            Logger.LogWarning("[Scoutmaster] Reflection failed — method not found.");
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.LogError("[Scoutmaster] Reflection error: " + ex);
-                    }
-                }
-            }
-            else
-            {
-                Logger.LogWarning("[Scoutmaster] No valid ground to spawn.");
-            }
+            var local = RequireLocal("Warp");
+            if (local == null) return;
+            if (luggage == null) { Status.Warning("Warp: pick a luggage first."); return; }
+            if (WarpCharacter(local, luggage.Center() + new Vector3(0f, 1.5f, 0f)))
+                Status.Success($"Warped to {luggage.displayName}.");
         });
     }
 }
