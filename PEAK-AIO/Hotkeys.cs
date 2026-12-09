@@ -17,6 +17,15 @@ public static class Hotkeys
     }
 
     public static ConfigEntry<bool> MasterEnabled;
+    public static ConfigEntry<bool> CloseMenuEnabled;
+    public static ConfigEntry<Key> CloseMenuKey;
+
+    // Special capture targets besides the binding indexes.
+    public const int CaptureMenuKey = 1000;
+    public const int CaptureCloseKey = 1001;
+
+    private static readonly System.Reflection.MethodInfo toggleCursor =
+        HarmonyLib.AccessTools.Method(typeof(DearImGuiInjection.DearImGuiInjection), "ToggleCursor");
     public static readonly List<Binding> Bindings = new List<Binding>();
 
     // Index of the binding waiting for a key press, or -1. Written by the UI, consumed on the main thread.
@@ -25,6 +34,8 @@ public static class Hotkeys
     public static void Bind(ConfigFile config)
     {
         MasterEnabled = config.Bind("Hotkeys", "Enabled", false, "Master switch for all mod hotkeys.");
+        CloseMenuEnabled = config.Bind("Menu", "CloseWithKey", true, "Close the menu with CloseKey in addition to the menu key.");
+        CloseMenuKey = config.Bind("Menu", "CloseKey", Key.Escape, "Extra key that closes the menu.");
 
         AddToggle(config, "Fly", "Fly Mode", ConfigManager.FlyMod);
         AddToggle(config, "InfiniteStamina", "Infinite Stamina", ConfigManager.InfiniteStamina);
@@ -32,6 +43,7 @@ public static class Hotkeys
         AddToggle(config, "NoWeight", "No Weight", ConfigManager.NoWeight);
         AddToggle(config, "Speed", "Change Speed", ConfigManager.SpeedMod);
         AddToggle(config, "Jump", "Change Jump", ConfigManager.JumpMod);
+        AddToggle(config, "NoFallDamage", "No Fall Damage", ConfigManager.NoFallDmg);
         AddToggle(config, "TeleportToPing", "Teleport to Ping", ConfigManager.TeleportToPing);
         Add(config, "ReviveSelf", "Revive Me", "Revives you where you are (or where your ghost is).", Utilities.ReviveSelf);
         Add(config, "GoBack", "Go Back", "Returns you to where you were before your last teleport.", Utilities.ReturnToPreviousPosition);
@@ -68,8 +80,7 @@ public static class Hotkeys
         if (key == Key.None)
             return null;
 
-        var menuKey = DearImGuiInjection.DearImGuiInjection.CursorVisibilityToggle?.Get();
-        if (menuKey != null && string.Equals(menuKey.ToString(), key.ToString(), StringComparison.OrdinalIgnoreCase))
+        if (IsMenuKey(key))
             return "the menu key";
 
         for (int i = 0; i < Bindings.Count; i++)
@@ -78,6 +89,67 @@ public static class Hotkeys
                 return Bindings[i].Label;
         }
         return null;
+    }
+
+    public static bool IsMenuKey(Key key)
+    {
+        var menu = DearImGuiInjection.DearImGuiInjection.CursorVisibilityToggle?.Get();
+        return menu != null && TryToVirtualKey(key, out var vk) && vk == menu.Value;
+    }
+
+    // InputSystem key -> Win32 virtual key used by DearImGuiInjection's toggle.
+    public static bool TryToVirtualKey(Key key, out DearImGuiInjection.Windows.VirtualKey vk)
+    {
+        string name;
+        switch (key)
+        {
+            case Key.PageUp: name = "Prior"; break;
+            case Key.PageDown: name = "Next"; break;
+            case Key.Enter: case Key.NumpadEnter: name = "Return"; break;
+            case Key.Backspace: name = "Back"; break;
+            case Key.LeftArrow: name = "Left"; break;
+            case Key.RightArrow: name = "Right"; break;
+            case Key.UpArrow: name = "Up"; break;
+            case Key.DownArrow: name = "Down"; break;
+            case Key.NumpadPlus: name = "Add"; break;
+            case Key.NumpadMinus: name = "Subtract"; break;
+            case Key.NumpadMultiply: name = "Multiply"; break;
+            case Key.NumpadDivide: name = "Divide"; break;
+            case Key.NumpadPeriod: name = "Decimal"; break;
+            case Key.Backquote: name = "OEM3"; break;
+            case Key.Minus: name = "OEMMinus"; break;
+            case Key.Equals: name = "OEMPlus"; break;
+            case Key.Comma: name = "OEMComma"; break;
+            case Key.Period: name = "OEMPeriod"; break;
+            default:
+                name = key.ToString();
+                if (name.StartsWith("Digit")) name = "N" + name.Substring(5);
+                break;
+        }
+
+        try
+        {
+            vk = (DearImGuiInjection.Windows.VirtualKey)Enum.Parse(typeof(DearImGuiInjection.Windows.VirtualKey), name, true);
+            return true;
+        }
+        catch
+        {
+            vk = default;
+            return false;
+        }
+    }
+
+    // Main thread, LateUpdate.
+    public static void TickMenuClose()
+    {
+        if (!DearImGuiInjection.DearImGuiInjection.IsCursorVisible || CapturingIndex >= 0)
+            return;
+        if (CloseMenuEnabled == null || !CloseMenuEnabled.Value || CloseMenuKey.Value == Key.None)
+            return;
+
+        var keyboard = Keyboard.current;
+        if (keyboard != null && keyboard[CloseMenuKey.Value].wasPressedThisFrame)
+            toggleCursor?.Invoke(null, null);
     }
 
     // Main thread only.
@@ -113,13 +185,8 @@ public static class Hotkeys
 
     private static void Capture(Keyboard keyboard, int index)
     {
-        if (index >= Bindings.Count)
-        {
-            CapturingIndex = -1;
-            return;
-        }
-
-        if (keyboard.escapeKey.wasPressedThisFrame)
+        bool escapeAssignable = index == CaptureCloseKey;
+        if (!escapeAssignable && keyboard.escapeKey.wasPressedThisFrame)
         {
             CapturingIndex = -1;
             Status.Info("Key assignment cancelled.");
@@ -128,8 +195,32 @@ public static class Hotkeys
 
         foreach (KeyControl control in keyboard.allKeys)
         {
-            if (control == null || !control.wasPressedThisFrame || control.keyCode == Key.Escape)
+            if (control == null || !control.wasPressedThisFrame)
                 continue;
+            if (control.keyCode == Key.Escape && !escapeAssignable)
+                continue;
+
+            if (index == CaptureMenuKey)
+            {
+                CapturingIndex = -1;
+                SetMenuKey(control.keyCode);
+                return;
+            }
+            if (index == CaptureCloseKey)
+            {
+                CapturingIndex = -1;
+                CloseMenuKey.Value = control.keyCode;
+                if (IsMenuKey(control.keyCode))
+                    Status.Warning($"Close key set to {KeyName(control.keyCode)}, which is also the menu key.");
+                else
+                    Status.Success($"Close key set to {KeyName(control.keyCode)}.");
+                return;
+            }
+            if (index >= Bindings.Count)
+            {
+                CapturingIndex = -1;
+                return;
+            }
 
             var b = Bindings[index];
             b.Key.Value = control.keyCode;
@@ -142,5 +233,22 @@ public static class Hotkeys
                 Status.Success($"{b.Label} set to {KeyName(control.keyCode)}.");
             return;
         }
+    }
+
+    private static void SetMenuKey(Key key)
+    {
+        var entry = DearImGuiInjection.DearImGuiInjection.CursorVisibilityToggle;
+        if (entry == null)
+        {
+            Status.Error("Menu key: DearImGuiInjection is not ready.");
+            return;
+        }
+        if (!TryToVirtualKey(key, out var vk))
+        {
+            Status.Warning($"{KeyName(key)} can't be used as the menu key. Try a letter, a number or an F key.");
+            return;
+        }
+        entry.Set(vk);
+        Status.Success($"Menu key set to {vk}.");
     }
 }

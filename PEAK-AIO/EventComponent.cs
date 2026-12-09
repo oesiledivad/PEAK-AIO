@@ -18,6 +18,39 @@ public class EventComponent : MonoBehaviour
         WorldState.Tick();
         Hotkeys.Tick();
         ApplyMods();
+        ApplyImmunities();
+    }
+
+    // Closing happens after every Update so the same key press can't also reach the game
+    // this frame (Escape would otherwise open the pause menu).
+    private void LateUpdate()
+    {
+        Hotkeys.TickMenuClose();
+    }
+
+    private static void ApplyImmunities()
+    {
+        var afflictions = GameHelpers.GetAfflictionsComponent();
+        if (afflictions == null)
+            return;
+
+        foreach (var pair in ConfigManager.Immunities)
+        {
+            if (!pair.Value.Value)
+                continue;
+
+            // Petrify isn't stored with the other statuses: it lives in CharacterData.petrifyAmount.
+            if (pair.Key == CharacterAfflictions.STATUSTYPE.Petrify)
+            {
+                var data = GameHelpers.GetCharacterComponent()?.data;
+                if (data != null && data.petrifyAmount > 0)
+                    data.SetPetrify(0);
+            }
+            else if (afflictions.GetCurrentStatus(pair.Key) > 0f)
+            {
+                afflictions.SetStatus(pair.Key, 0f);
+            }
+        }
     }
 
     private void ApplyMods()
@@ -32,8 +65,7 @@ public class EventComponent : MonoBehaviour
             Apply(ref wasJump, jump, ConstantFields.GetJumpGravityField(), movement,
                 ConfigManager.JumpAmount.Value, DefaultJumpGravity);
 
-            // No Fall Damage lives under Change Jump in the menu, so it follows that switch.
-            Apply(ref wasNoFall, jump && ConfigManager.NoFallDmg.Value, ConstantFields.GetFallDamageTimeField(), movement,
+            Apply(ref wasNoFall, ConfigManager.NoFallDmg.Value, ConstantFields.GetFallDamageTimeField(), movement,
                 NoFallDamageTime, DefaultFallDamageTime);
         }
 

@@ -17,6 +17,22 @@ public static class ConfigManager
     public static ConfigEntry<bool> LockStatus;
     public static ConfigEntry<bool> NoWeight;
 
+    // Statuses that are kept at zero, one switch each.
+    public static readonly CharacterAfflictions.STATUSTYPE[] ImmunityTypes =
+    {
+        CharacterAfflictions.STATUSTYPE.Petrify,
+        CharacterAfflictions.STATUSTYPE.Injury,
+        CharacterAfflictions.STATUSTYPE.Hunger,
+        CharacterAfflictions.STATUSTYPE.Cold,
+        CharacterAfflictions.STATUSTYPE.Hot,
+        CharacterAfflictions.STATUSTYPE.Poison,
+        CharacterAfflictions.STATUSTYPE.Drowsy,
+        CharacterAfflictions.STATUSTYPE.Spores,
+        CharacterAfflictions.STATUSTYPE.Curse,
+    };
+    public static readonly System.Collections.Generic.Dictionary<CharacterAfflictions.STATUSTYPE, ConfigEntry<bool>> Immunities =
+        new System.Collections.Generic.Dictionary<CharacterAfflictions.STATUSTYPE, ConfigEntry<bool>>();
+
     // Character Toggles
     public static ConfigEntry<bool> SpeedMod;
     public static ConfigEntry<bool> JumpMod;
@@ -55,6 +71,8 @@ public static class ConfigManager
         // Afflictions
         LockStatus = config.Bind("Afflictions", "LockStatus", false);
         NoWeight = config.Bind("Afflictions", "NoWeight", false);
+        foreach (var type in ImmunityTypes)
+            Immunities[type] = config.Bind("Immunities", type.ToString(), false, $"Keep {type} at zero.");
 
         // Character Toggles
         SpeedMod = config.Bind("Character", "SpeedMod", false);

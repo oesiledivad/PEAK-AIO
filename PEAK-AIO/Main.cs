@@ -321,7 +321,9 @@ public class PeakMod : BaseUnityPlugin
             Hint("Results of your actions show up here.");
         }
 
-        Hint($"{MenuKeyName()}: show or hide this menu. Your character is paused while it is open.");
+        string close = Hotkeys.CloseMenuEnabled.Value && Hotkeys.CloseMenuKey.Value != UnityEngine.InputSystem.Key.None
+            ? $" ({Hotkeys.KeyName(Hotkeys.CloseMenuKey.Value)} also closes it)" : "";
+        Hint($"{MenuKeyName()}: show or hide this menu{close}. Your character is paused while it is open.");
     }
 
     // ------------------------------------------------------------------ PLAYER
@@ -344,6 +346,21 @@ public class PeakMod : BaseUnityPlugin
             Help("Carried items and your backpack add no weight.");
         }
 
+        if (Header("Immunities"))
+        {
+            Hint("Checked statuses are kept at zero.");
+            var types = ConfigManager.ImmunityTypes;
+            if (ImGui.BeginTable("Immunities", 2))
+            {
+                for (int i = 0; i < types.Length; i++)
+                {
+                    ImGui.TableNextColumn();
+                    Toggle(ConfigManager.Immunities[types[i]], StatusLabel(types[i]));
+                }
+                ImGui.EndTable();
+            }
+        }
+
         if (Header("Movement"))
         {
             Toggle(ConfigManager.SpeedMod, "Change Speed");
@@ -354,12 +371,10 @@ public class PeakMod : BaseUnityPlugin
             Toggle(ConfigManager.JumpMod, "Change Jump");
             Help("Jump strength. Default is 10.");
             if (ConfigManager.JumpMod.Value)
-                Indented(() =>
-                {
-                    Slider(ConfigManager.JumpAmount, "##jump", 10f, 500f, "Jump %.0f");
-                    Toggle(ConfigManager.NoFallDmg, "No Fall Damage");
-                    Help("Only active while Change Jump is on.");
-                });
+                Indented(() => Slider(ConfigManager.JumpAmount, "##jump", 10f, 500f, "Jump %.0f"));
+
+            Toggle(ConfigManager.NoFallDmg, "No Fall Damage");
+            Help("Falls of any height don't hurt you.");
 
             Toggle(ConfigManager.FlyMod, "Fly Mode");
             Help("Move freely in the air. Jump goes up, crouch goes down.");
@@ -413,7 +428,7 @@ public class PeakMod : BaseUnityPlugin
             ImGui.SetNextItemWidth(-30); ImGui.InputFloat("Y", ref Globals.teleportY, 1f, 10f, "%.1f");
             ImGui.SetNextItemWidth(-30); ImGui.InputFloat("Z", ref Globals.teleportZ, 1f, 10f, "%.1f");
 
-            if (Button("Teleport", WorldState.InRun, "Join a run first."))
+            if (Button("Teleport##go", WorldState.InRun, "Join a run first."))
                 Utilities.TeleportToCoords(Globals.teleportX, Globals.teleportY, Globals.teleportZ);
             ImGui.SameLine();
             if (Button("Go back", WorldState.InRun && Utilities.HasPreviousPosition, "Nothing to undo yet: teleport somewhere first."))
@@ -432,6 +447,17 @@ public class PeakMod : BaseUnityPlugin
             Help("Brings you back where your ghost is.");
         }
         ImGui.EndChild();
+    }
+
+    private static string StatusLabel(CharacterAfflictions.STATUSTYPE type)
+    {
+        switch (type)
+        {
+            case CharacterAfflictions.STATUSTYPE.Petrify: return "Petrification";
+            case CharacterAfflictions.STATUSTYPE.Hot: return "Heat";
+            case CharacterAfflictions.STATUSTYPE.Drowsy: return "Drowsiness";
+            default: return type.ToString();
+        }
     }
 
     private static void Indented(Action draw)
@@ -500,34 +526,40 @@ public class PeakMod : BaseUnityPlugin
 
         string filter = Globals.itemSearchBuffers[slot];
         int selected = Globals.selectedItems[slot];
-        string preview = selected >= 0 && selected < Globals.itemNames.Count ? Globals.itemNames[selected] : "Pick an item";
 
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.BeginCombo("##item", preview))
+        // Matches are listed right under the field and update on every keystroke.
+        var matches = new List<int>();
+        for (int i = 0; i < Globals.itemNames.Count; i++)
         {
-            int shown = 0;
-            for (int i = 0; i < Globals.itemNames.Count; i++)
+            if (string.IsNullOrEmpty(filter) || Globals.itemNames[i].IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
+                matches.Add(i);
+        }
+
+        ImGui.PushStyleColor(ImGuiCol.Text, Muted);
+        ImGui.TextUnformatted(string.IsNullOrEmpty(filter)
+            ? $"{matches.Count} items"
+            : matches.Count == 1 ? "1 match" : $"{matches.Count} matches");
+        ImGui.PopStyleColor();
+
+        if (ImGui.BeginListBox("##items", new V2(-1, ImGui.GetTextLineHeightWithSpacing() * 8)))
+        {
+            foreach (int i in matches)
             {
-                string name = Globals.itemNames[i];
-                if (!string.IsNullOrEmpty(filter) && name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
-                    continue;
-                shown++;
-                if (ImGui.Selectable($"{name}##{i}", selected == i))
-                    Globals.selectedItems[slot] = i;
-                if (selected == i)
-                    ImGui.SetItemDefaultFocus();
+                if (SelectableRow($"{Globals.itemNames[i]}##{i}", selected == i))
+                    Globals.selectedItems[slot] = selected = i;
             }
-            if (shown == 0)
+            if (matches.Count == 0)
             {
                 ImGui.PushStyleColor(ImGuiCol.Text, Muted);
                 ImGui.TextUnformatted($"No item matches \"{filter}\".");
                 ImGui.PopStyleColor();
             }
-            ImGui.EndCombo();
+            ImGui.EndListBox();
         }
 
-        bool canGive = WorldState.InRun && selected >= 0;
-        if (Button("Give", canGive, WorldState.InRun ? "Pick an item first." : "Join a run first.", -1))
+        string chosen = selected >= 0 && selected < Globals.itemNames.Count ? Globals.itemNames[selected] : null;
+        bool canGive = WorldState.InRun && chosen != null;
+        if (Button(chosen != null ? $"Give {chosen}##give" : "Give##give", canGive, WorldState.InRun ? "Pick an item first." : "Join a run first.", -1))
             Utilities.AssignInventoryItem(slot, selected);
 
         ImGui.Separator();
@@ -783,8 +815,51 @@ public class PeakMod : BaseUnityPlugin
 
         if (Header("Menu"))
         {
-            ImGui.Text($"Menu key: {MenuKeyName()}");
-            Help("Set by DearImGuiInjection. Change it in BepInEx/config/iDeathHD.DearImGuiInjection.cfg (CursorVisibility).");
+            int capturing = Hotkeys.CapturingIndex;
+
+            ImGui.Text("Open / close key:");
+            ImGui.SameLine();
+            if (capturing == Hotkeys.CaptureMenuKey)
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, Pine);
+                ImGui.TextUnformatted("Press a key (Esc cancels)");
+                ImGui.PopStyleColor();
+                ImGui.SameLine();
+                if (ImGui.Button("Cancel##menukey"))
+                    Hotkeys.CapturingIndex = -1;
+            }
+            else
+            {
+                ImGui.TextUnformatted(MenuKeyName());
+                ImGui.SameLine();
+                if (Button("Change##menukey", capturing < 0, "Finish the other assignment first."))
+                    Hotkeys.CapturingIndex = Hotkeys.CaptureMenuKey;
+            }
+            Help("Opens and closes this menu. Saved in DearImGuiInjection's config.");
+
+            bool closeOn = Hotkeys.CloseMenuEnabled.Value;
+            if (ImGui.Checkbox("Also close with:", ref closeOn))
+                Hotkeys.CloseMenuEnabled.Value = closeOn;
+            ImGui.SameLine();
+            if (capturing == Hotkeys.CaptureCloseKey)
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, Pine);
+                ImGui.TextUnformatted("Press a key");
+                ImGui.PopStyleColor();
+                ImGui.SameLine();
+                if (ImGui.Button("Cancel##closekey"))
+                    Hotkeys.CapturingIndex = -1;
+            }
+            else
+            {
+                ImGui.TextUnformatted(Hotkeys.KeyName(Hotkeys.CloseMenuKey.Value));
+                ImGui.SameLine();
+                if (Button("Change##closekey", capturing < 0, "Finish the other assignment first."))
+                    Hotkeys.CapturingIndex = Hotkeys.CaptureCloseKey;
+            }
+            Help("A second key that only closes the menu. Escape by default.");
+
+            ImGui.Spacing();
 
             if (Button("Reset window size and position"))
                 resetWindowLayout = true;

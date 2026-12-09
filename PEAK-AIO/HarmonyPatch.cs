@@ -144,3 +144,18 @@ public class CharacterInputPatch
         return false;
     }
 }
+
+
+// Stops petrification from building up at all on the local character while the immunity is on.
+[HarmonyPatch(typeof(CharacterData), "SetPetrify")]
+public class PetrifyImmunityPatch
+{
+    static void Prefix(ref int amount, Character ___character)
+    {
+        if (amount > 0 && ___character != null && ___character.IsLocal &&
+            ConfigManager.Immunities.TryGetValue(CharacterAfflictions.STATUSTYPE.Petrify, out var on) && on.Value)
+        {
+            amount = 0;
+        }
+    }
+}
