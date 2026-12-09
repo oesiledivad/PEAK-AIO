@@ -8,6 +8,7 @@ public static class Globals
     // Inventory
     public static List<Item> items = new List<Item>();
     public static List<string> itemNames = new List<string>();
+    public static List<int> itemIconKeys = new List<int>();
     public static volatile LoadState itemsState = LoadState.NotLoaded;
     public static int[] selectedItems = new int[] { -1, -1, -1 };
     public static string[] itemSearchBuffers = new string[] { "", "", "" };

@@ -33,6 +33,7 @@ public static class WorldState
     public static IReadOnlyList<PlayerInfo> Players = new List<PlayerInfo>();
     public static IReadOnlyList<LuggageInfo> NearbyLuggage = new List<LuggageInfo>();
     public static string[] SlotItemNames = new string[3];
+    public static int[] SlotIconKeys = new int[3];
 
     private static float nextRefresh;
 
@@ -88,6 +89,7 @@ public static class WorldState
             NearbyLuggage = luggage;
 
             var slotNames = new string[3];
+            var slotIcons = new int[3];
             var player = Player.localPlayer;
             if (player?.itemSlots != null)
             {
@@ -95,9 +97,11 @@ public static class WorldState
                 {
                     var prefab = player.itemSlots[i]?.prefab;
                     slotNames[i] = prefab != null ? prefab.GetName() : null;
+                    slotIcons[i] = prefab != null ? IconAtlas.KeyFor(prefab) : 0;
                 }
             }
             SlotItemNames = slotNames;
+            SlotIconKeys = slotIcons;
         }
         catch (Exception ex)
         {

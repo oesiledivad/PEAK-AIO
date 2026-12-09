@@ -32,6 +32,8 @@
     <Reference Include="ImGui.NET"><HintPath>$(ReferencesDir)\ImGui.NET.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="PhotonRealtime"><HintPath>$(ReferencesDir)\PhotonRealtime.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="PhotonUnityNetworking"><HintPath>$(ReferencesDir)\PhotonUnityNetworking.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SharpDX"><HintPath>$(ReferencesDir)\SharpDX.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SharpDX.Direct3D12"><HintPath>$(ReferencesDir)\SharpDX.Direct3D12.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="System.Numerics.Vectors"><HintPath>$(ReferencesDir)\System.Numerics.Vectors.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Unity.InputSystem"><HintPath>$(ReferencesDir)\Unity.InputSystem.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine"><HintPath>$(ReferencesDir)\UnityEngine.dll</HintPath><Private>false</Private></Reference>

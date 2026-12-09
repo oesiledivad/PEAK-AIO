@@ -139,6 +139,7 @@ public static class Utilities
         {
             var items = new List<Item>();
             var names = new List<string>();
+            var iconKeys = new List<int>();
 
             foreach (var obj in Resources.FindObjectsOfTypeAll(typeof(Item)))
             {
@@ -147,10 +148,15 @@ public static class Utilities
                 {
                     items.Add(item);
                     names.Add(item.GetName());
+                    iconKeys.Add(IconAtlas.KeyFor(item));
                 }
             }
 
+            try { IconAtlas.CaptureIcons(items); }
+            catch (Exception ex) { Logger.LogError("[Icons] Capture failed: " + ex); }
+
             Globals.items = items;
+            Globals.itemIconKeys = iconKeys;
             Globals.itemNames = names;
             for (int i = 0; i < Globals.selectedItems.Length; i++) Globals.selectedItems[i] = -1;
             Globals.itemsState = Globals.LoadState.Loaded;

@@ -53,7 +53,9 @@ public class PeakMod : BaseUnityPlugin
         ConfigManager.Init(Config, Logger);
         DearImGuiInjection.DearImGuiInjection.Render += MyUI;
 
-        new Harmony("com.onigremlin.peakaio").PatchAll();
+        var harmony = new Harmony("com.onigremlin.peakaio");
+        harmony.PatchAll();
+        IconAtlas.Patch(harmony);
         Logger.LogInfo("Harmony patches applied.");
     }
 
@@ -219,6 +221,32 @@ public class PeakMod : BaseUnityPlugin
         bool clicked = ImGui.Selectable(label, selected);
         if (selected)
             ImGui.PopStyleColor(4);
+        return clicked;
+    }
+
+    // List row with the item icon on the left. Falls back to text only when icons aren't available.
+    private static bool ItemRow(string name, int index, int iconKey, bool selected)
+    {
+        if (!IconAtlas.TryGet(iconKey, out var uv0, out var uv1))
+            return SelectableRow($"{name}##{index}", selected);
+
+        const float icon = 22f;
+        var pos = ImGui.GetCursorScreenPos();
+
+        if (selected)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Header, Pine);
+            ImGui.PushStyleColor(ImGuiCol.HeaderHovered, PineHover);
+            ImGui.PushStyleColor(ImGuiCol.HeaderActive, Pine);
+        }
+        bool clicked = ImGui.Selectable($"##item{index}", selected, ImGuiSelectableFlags.None, new V2(0, icon));
+        if (selected)
+            ImGui.PopStyleColor(3);
+
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddImage(ImGui.GetIO().Fonts.TexID, pos, pos + new V2(icon, icon), uv0, uv1);
+        float textY = pos.Y + (icon - ImGui.GetTextLineHeight()) / 2f;
+        draw.AddText(new V2(pos.X + icon + 6f, textY), ImGui.GetColorU32(selected ? Canvas : Ink), name);
         return clicked;
     }
 
@@ -516,6 +544,12 @@ public class PeakMod : BaseUnityPlugin
     {
         string holding = WorldState.SlotItemNames[slot];
         ImGui.TextDisabled("Holding");
+        if (holding != null && IconAtlas.TryGet(WorldState.SlotIconKeys[slot], out _, out _))
+        {
+            IconAtlas.Draw(WorldState.SlotIconKeys[slot], 28f);
+            ImGui.SameLine();
+            ImGui.SetCursorPosY(ImGui.GetCursorPosY() + (28f - ImGui.GetTextLineHeight()) / 2f);
+        }
         ImGui.PushTextWrapPos(0f);
         ImGui.TextUnformatted(holding ?? "Empty");
         ImGui.PopTextWrapPos();
@@ -541,11 +575,12 @@ public class PeakMod : BaseUnityPlugin
             : matches.Count == 1 ? "1 match" : $"{matches.Count} matches");
         ImGui.PopStyleColor();
 
-        if (ImGui.BeginListBox("##items", new V2(-1, ImGui.GetTextLineHeightWithSpacing() * 8)))
+        if (ImGui.BeginListBox("##items", new V2(-1, ImGui.GetTextLineHeightWithSpacing() * 9)))
         {
             foreach (int i in matches)
             {
-                if (SelectableRow($"{Globals.itemNames[i]}##{i}", selected == i))
+                int key = i < Globals.itemIconKeys.Count ? Globals.itemIconKeys[i] : 0;
+                if (ItemRow(Globals.itemNames[i], i, key, selected == i))
                     Globals.selectedItems[slot] = selected = i;
             }
             if (matches.Count == 0)
