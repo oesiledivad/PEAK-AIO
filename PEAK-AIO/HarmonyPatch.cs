@@ -111,3 +111,36 @@ public class Patch_UpdateWeight
         }
     }
 }
+
+// The game's CursorHandler re-locks and hides the cursor every frame during gameplay,
+// so ImGui never receives a usable mouse position. Free it while the menu is open.
+[HarmonyPatch(typeof(CursorHandler), "Update")]
+public class CursorHandlerPatch
+{
+    static bool Prefix()
+    {
+        if (!DearImGuiInjection.DearImGuiInjection.IsCursorVisible)
+            return true;
+
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        return false;
+    }
+}
+
+// Stop the character from looking around, moving or using items while the menu is open.
+[HarmonyPatch(typeof(CharacterInput), "Sample")]
+public class CharacterInputPatch
+{
+    private static readonly System.Reflection.MethodInfo resetInput =
+        AccessTools.Method(typeof(CharacterInput), "ResetInput");
+
+    static bool Prefix(CharacterInput __instance)
+    {
+        if (!DearImGuiInjection.DearImGuiInjection.IsCursorVisible)
+            return true;
+
+        resetInput?.Invoke(__instance, null);
+        return false;
+    }
+}
