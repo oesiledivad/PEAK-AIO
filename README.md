@@ -66,11 +66,11 @@ Requires the .NET SDK (any recent version; the project targets .NET Framework 4.
 3. The plugin is written to `PEAK-AIO/bin/Release/PEAK-AIO.dll`.
 
 ## Images
-Screenshots from version 1.0.2; the current menu layout differs.
-
-![image](https://i.imgur.com/BdaiB4F.png)
-![image](https://i.imgur.com/KOoMNCj.png)
-![image](https://i.imgur.com/yY5JnAh.png)
+![Player tab](images/player.png)
+![Items tab](images/items.png)
+![Lobby tab](images/lobby.png)
+![World tab](images/world.png)
+![Settings tab](images/settings.png)
 
 ## Credits
 - [DearImGuiInjection](https://github.com/xiaoxiao921/DearImGuiInjection): ImGui UI injection
