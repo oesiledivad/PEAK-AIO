@@ -19,11 +19,8 @@ public class PointPingPatch
                 if (Character.localCharacter != null && !Character.localCharacter.data.dead)
                 {
                     Vector3 safePoint = point + Vector3.up;
-                    Character.localCharacter.photonView.RPC("WarpPlayerRPC", RpcTarget.All, new object[] {
-                        safePoint, true
-                    });
-
-                    ConfigManager.Logger.LogInfo("[Patch] Teleported to ping!");
+                    if (Utilities.WarpCharacter(Character.localCharacter, safePoint))
+                        ConfigManager.Logger.LogInfo("[Patch] Teleported to ping!");
                 }
             }
         }

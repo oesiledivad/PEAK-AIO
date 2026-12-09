@@ -13,7 +13,42 @@ using Zorro.Core.Serizalization;
 
 public static class Utilities
 {
-    public static ManualLogSource Logger;
+    private static ManualLogSource Logger => ConfigManager.Logger;
+
+    private static MethodInfo warpPlayerMethod;
+
+    // WarpPlayerRPC is rejected unless the sender is the MasterClient. The local
+    // character owns its own physics, so it can be warped locally (position syncs
+    // through Photon); other characters can only be warped by the host.
+    public static bool WarpCharacter(Character target, Vector3 position)
+    {
+        if (target == null)
+            return false;
+
+        if (PhotonNetwork.IsMasterClient)
+        {
+            target.photonView.RPC("WarpPlayerRPC", RpcTarget.All, new object[] { position, true });
+            return true;
+        }
+
+        if (target.IsLocal)
+        {
+            if (warpPlayerMethod == null)
+                warpPlayerMethod = typeof(Character).GetMethod("WarpPlayer", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+            if (warpPlayerMethod == null)
+            {
+                Logger.LogError("[Warp] Character.WarpPlayer not found.");
+                return false;
+            }
+
+            warpPlayerMethod.Invoke(target, new object[] { position, true });
+            return true;
+        }
+
+        Logger.LogWarning($"[Warp] Only the host can warp other players ({target.characterName}).");
+        return false;
+    }
 
     public static void GetPlayer()
     {
@@ -61,9 +96,9 @@ public static class Utilities
             UnityMainThreadDispatcher.Enqueue(() =>
             {
                 var slotData = Globals.playerObj.itemSlots[slot];
-                slotData.prefab = Globals.items[itemIndex];
-                slotData.data = new ItemInstanceData(Guid.NewGuid());
-                ItemInstanceDataHandler.AddInstanceData(slotData.data);
+                var instanceData = new ItemInstanceData(Guid.NewGuid());
+                ItemInstanceDataHandler.AddInstanceData(instanceData);
+                slotData.SetItem(Globals.items[itemIndex], instanceData);
 
                 byte[] syncData = IBinarySerializable.ToManagedArray<InventorySyncData>(
                     new InventorySyncData(
@@ -167,7 +202,7 @@ public static class Utilities
             {
                 Vector3 revivePos = character.Ghost != null ? character.Ghost.transform.position : character.Head;
                 character.photonView.RPC("RPCA_ReviveAtPosition", RpcTarget.All, new object[] {
-                revivePos + new Vector3(0f, 4f, 0f), false
+                revivePos + new Vector3(0f, 4f, 0f), false, -1
             });
             }
             Logger.LogInfo("[Lobby] Revive All triggered.");
@@ -183,8 +218,7 @@ public static class Utilities
                 if (Globals.excludeSelfFromAllActions && character.IsLocal)
                     continue;
 
-                Vector3 pos = character.transform.position;
-                character.photonView.RPC("RPCA_Die", RpcTarget.All, new object[] { pos });
+                character.photonView.RPC("RPCA_Die", RpcTarget.All);
             }
 
             Logger.LogInfo($"[Lobby] Kill All triggered. ExcludeSelf: {Globals.excludeSelfFromAllActions}");
@@ -198,7 +232,7 @@ public static class Utilities
             Vector3 myPos = Character.localCharacter.Head + new Vector3(0f, 4f, 0f);
             foreach (var character in Character.AllCharacters)
             {
-                character.photonView.RPC("WarpPlayerRPC", RpcTarget.All, new object[] { myPos, true });
+                WarpCharacter(character, myPos);
             }
             Logger.LogInfo("[Lobby] Warp All To Me triggered.");
         });
@@ -217,7 +251,7 @@ public static class Utilities
                 var target = Globals.allPlayers[Globals.selectedPlayer];
                 Vector3 revivePos = target.Ghost != null ? target.Ghost.transform.position : target.Head;
                 target.photonView.RPC("RPCA_ReviveAtPosition", RpcTarget.All, new object[] {
-                revivePos + new Vector3(0f, 4f, 0f), false
+                revivePos + new Vector3(0f, 4f, 0f), false, -1
             });
                 Logger.LogInfo($"[Lobby] Revive requested for player index {Globals.selectedPlayer}");
             }
@@ -238,8 +272,7 @@ public static class Utilities
             try
             {
                 var target = Globals.allPlayers[Globals.selectedPlayer];
-                Vector3 spawnPoint = target.transform.position; // or any desired location
-                target.photonView.RPC("RPCA_Die", RpcTarget.All, new object[] { spawnPoint });
+                target.photonView.RPC("RPCA_Die", RpcTarget.All);
                 Logger.LogInfo($"[Lobby] Kill requested for player index {Globals.selectedPlayer}");
             }
             catch (Exception ex)
@@ -260,9 +293,7 @@ public static class Utilities
             {
                 var target = Globals.allPlayers[Globals.selectedPlayer];
                 Vector3 targetPos = target.Head + new Vector3(0f, 4f, 0f);
-                Character.localCharacter.photonView.RPC("WarpPlayerRPC", RpcTarget.All, new object[] {
-                targetPos, true
-            });
+                WarpCharacter(Character.localCharacter, targetPos);
                 Logger.LogInfo($"[Lobby] Warp to requested for player index {Globals.selectedPlayer}");
             }
             catch (Exception ex)
@@ -283,9 +314,7 @@ public static class Utilities
             {
                 var target = Globals.allPlayers[Globals.selectedPlayer];
                 Vector3 myHead = Character.localCharacter.Head + new Vector3(0f, 4f, 0f);
-                target.photonView.RPC("WarpPlayerRPC", RpcTarget.All, new object[] {
-                myHead, true
-            });
+                WarpCharacter(target, myHead);
                 Logger.LogInfo($"[Lobby] Warp to me requested for player index {Globals.selectedPlayer}");
             }
             catch (Exception ex)
@@ -308,15 +337,8 @@ public static class Utilities
                     return;
                 }
 
-                PhotonView photonView = localCharacter.photonView;
-                if (photonView == null)
-                    return;
-
                 Vector3 target = new Vector3(x, y, z);
-                photonView.RPC("WarpPlayerRPC", RpcTarget.All, new object[]
-                {
-                target, true
-                });
+                WarpCharacter(localCharacter, target);
 
                 ConfigManager.Logger.LogInfo($"[Teleport] Teleported to {target}");
             }
